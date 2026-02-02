@@ -1,0 +1,353 @@
+#include "gomoku/gomoku_service.h"
+#include <chrono>
+#include <random>
+
+namespace http::gomoku {
+
+nlohmann::json GomokuService::gameToState(const Game& g) {
+  nlohmann::json j;
+  j["gameId"] = g.id;
+  j["black"] = g.black;
+  j["white"] = g.white;
+  j["hasAI"] = g.hasAI;
+  j["turn"] = g.turn;
+  j["winner"] = g.winner;
+  j["finished"] = g.finished;
+  j["size"] = g.size;
+  j["lastMove"] = {{"x", g.lastX}, {"y", g.lastY}};
+
+  // board -> 2D
+  nlohmann::json rows = nlohmann::json::array();
+  for (int y = 0; y < g.size; ++y) {
+    nlohmann::json row = nlohmann::json::array();
+    for (int x = 0; x < g.size; ++x) row.push_back(g.board[y * g.size + x]);
+    rows.push_back(row);
+  }
+  j["board"] = rows;
+  return j;
+}
+
+std::string GomokuService::genGameId_() {
+  // 简单可用：时间 + 随机
+  auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+  static thread_local std::mt19937_64 rng{std::random_device{}()};
+  auto r = rng();
+  return std::to_string(now) + "_" + std::to_string(r);
+}
+
+std::optional<std::pair<int,int>> GomokuService::aiPickMove_(const Game& g) {
+  for (int y = 0; y < g.size; ++y) {
+    for (int x = 0; x < g.size; ++x) {
+      if (g.board[idx(x,y,g.size)] == 0) return std::make_pair(x,y);
+    }
+  }
+  return std::nullopt;
+}
+
+bool GomokuService::checkWin(const Game& g, int x, int y, int color) {
+  const int n = g.size;
+  auto at = [&](int xx, int yy) -> int {
+    if (!inRange(xx,yy,n)) return -1;
+    return g.board[idx(xx,yy,n)];
+  };
+
+  const int dirs[4][2] = {{1,0},{0,1},{1,1},{1,-1}};
+  for (auto& d : dirs) {
+    int cnt = 1;
+    for (int s=1; s<5; ++s) if (at(x + d[0]*s, y + d[1]*s) == color) cnt++; else break;
+    for (int s=1; s<5; ++s) if (at(x - d[0]*s, y - d[1]*s) == color) cnt++; else break;
+    if (cnt >= 5) return true;
+  }
+  return false;
+}
+
+std::string GomokuService::createAiGame(const std::string& username, int youColor) {
+  std::lock_guard<std::mutex> lk(mu_);
+
+  // 若已在对局，直接返回原 game
+  auto it = user2game_.find(username);
+  if (it != user2game_.end()) return it->second;
+
+  Game g;
+  g.id = genGameId_();
+  g.size = 15;
+  g.board.assign(g.size * g.size, 0);
+  g.hasAI = true;
+
+  // 你 = 黑/白
+  if (youColor == 1) { g.black = username; g.white = "AI"; }
+  else { g.black = "AI"; g.white = username; }
+
+  g.turn = 1;
+  g.finished = false;
+  g.winner = 0;
+
+  games_[g.id] = g;
+  user2game_[username] = g.id;
+
+  // 如果 AI 先手（你是白），AI 立即下一步
+  if (g.black == "AI") {
+    auto mv = aiPickMove_(games_[g.id]);
+    if (mv) {
+      auto& gg = games_[g.id];
+      gg.board[idx(mv->first, mv->second, gg.size)] = 1;
+      gg.lastX = mv->first; gg.lastY = mv->second;
+      if (checkWin(gg, gg.lastX, gg.lastY, 1)) { gg.finished = true; gg.winner = 1; }
+      else gg.turn = 2;
+    }
+  }
+
+  return g.id;
+}
+
+nlohmann::json GomokuService::pvpJoinQueue(const std::string& username) {
+  std::lock_guard<std::mutex> lk(mu_);
+
+  // 已匹配（轮询未取走）
+  auto itp = pendingMatch_.find(username);
+  if (itp != pendingMatch_.end()) return itp->second;
+
+  // 已在对局
+  auto itg = user2game_.find(username);
+  if (itg != user2game_.end()) {
+    nlohmann::json out;
+    out["inGame"] = true;
+    out["gameId"] = itg->second;
+    return out;
+  }
+
+  // 若队列非空且队首不是自己 -> 立刻匹配
+  if (!matchQueue_.empty()) {
+    auto other = matchQueue_.front();
+    matchQueue_.pop();
+
+    if (other == username) {
+      // 自己重复入队：视为排队
+      matchQueue_.push(username);
+      return nlohmann::json{{"queued", true}};
+    }
+
+    Game g;
+    g.id = genGameId_();
+    g.size = 15;
+    g.board.assign(g.size * g.size, 0);
+    g.hasAI = false;
+
+    // 让先入队的当黑
+    g.black = other;
+    g.white = username;
+    g.turn = 1;
+
+    games_[g.id] = g;
+    user2game_[other] = g.id;
+    user2game_[username] = g.id;
+
+    nlohmann::json a{{"matched", true}, {"gameId", g.id}, {"youAre", "black"}, {"opponent", username}};
+    nlohmann::json b{{"matched", true}, {"gameId", g.id}, {"youAre", "white"}, {"opponent", other}};
+    pendingMatch_[other] = a;
+    pendingMatch_[username] = b;
+
+    return pendingMatch_[username];
+  }
+
+  // 入队
+  matchQueue_.push(username);
+  return nlohmann::json{{"queued", true}};
+}
+
+nlohmann::json GomokuService::pvpPollMatch(const std::string& username) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = pendingMatch_.find(username);
+  if (it == pendingMatch_.end()) return nlohmann::json{{"matched", false}};
+  return it->second;
+}
+
+nlohmann::json GomokuService::pvpLeaveQueue(const std::string& username) {
+  std::lock_guard<std::mutex> lk(mu_);
+  // 简化：重建队列移除 username（MVP 可接受）
+  std::queue<std::string> q;
+  bool removed = false;
+  while (!matchQueue_.empty()) {
+    auto u = matchQueue_.front();
+    matchQueue_.pop();
+    if (u == username) removed = true;
+    else q.push(u);
+  }
+  matchQueue_ = std::move(q);
+  return nlohmann::json{{"left", removed}};
+}
+
+nlohmann::json GomokuService::getState(const std::string& username, const std::string& gameId) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = games_.find(gameId);
+  if (it == games_.end()) return nlohmann::json{{"error", "game not found"}};
+
+  const auto& g = it->second;
+  // 简单权限：必须是黑/白之一（AI 对战同理）
+  if (g.black != username && g.white != username && username != "AI") {
+    return nlohmann::json{{"error", "forbidden"}};
+  }
+  return gameToState(g);
+}
+
+nlohmann::json GomokuService::makeMove(const std::string& username, const std::string& gameId, int x, int y) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = games_.find(gameId);
+  if (it == games_.end()) return nlohmann::json{{"error", "game not found"}};
+  auto& g = it->second;
+
+  if (g.finished) return nlohmann::json{{"error", "game finished"}};
+  if (!inRange(x,y,g.size)) return nlohmann::json{{"error", "out of range"}};
+
+  int myColor = 0;
+  if (g.black == username) myColor = 1;
+  else if (g.white == username) myColor = 2;
+  else return nlohmann::json{{"error", "forbidden"}};
+
+  if (g.turn != myColor) return nlohmann::json{{"error", "not your turn"}};
+
+  auto pos = idx(x,y,g.size);
+  if (g.board[pos] != 0) return nlohmann::json{{"error", "occupied"}};
+
+  // 下子
+  g.board[pos] = myColor;
+  g.lastX = x; g.lastY = y;
+
+  if (checkWin(g, x, y, myColor)) {
+    g.finished = true;
+    g.winner = myColor;
+    return gameToState(g);
+  }
+
+  // 交换回合
+  g.turn = (g.turn == 1 ? 2 : 1);
+
+  // 如果是 AI 局且轮到 AI，AI 自动走
+  if (g.hasAI) {
+    std::string aiUser = "AI";
+    int aiColor = (g.black == aiUser ? 1 : 2);
+    if (!g.finished && g.turn == aiColor) {
+      auto mv = aiPickMove_(g);
+      if (mv) {
+        auto p2 = idx(mv->first, mv->second, g.size);
+        g.board[p2] = aiColor;
+        g.lastX = mv->first; g.lastY = mv->second;
+        if (checkWin(g, g.lastX, g.lastY, aiColor)) { g.finished = true; g.winner = aiColor; }
+        else g.turn = (g.turn == 1 ? 2 : 1);
+      }
+    }
+  }
+
+  return gameToState(g);
+}
+
+
+nlohmann::json GomokuService::myStatus(const std::string& username) {
+  std::lock_guard<std::mutex> lk(mu_);
+  nlohmann::json out;
+
+  // queued?
+  bool queued = false;
+  {
+    auto q = matchQueue_;
+    while (!q.empty()) {
+      if (q.front() == username) { queued = true; break; }
+      q.pop();
+    }
+  }
+
+  // inGame?
+  auto itg = user2game_.find(username);
+  bool inGame = (itg != user2game_.end());
+
+  // matched? (pending match info)
+  auto itp = pendingMatch_.find(username);
+  bool matched = (itp != pendingMatch_.end() && itp->second.value("matched", false));
+
+  out["queued"] = queued;
+  out["inGame"] = inGame;
+  out["matched"] = matched;
+
+  if (itp != pendingMatch_.end()) out["match"] = itp->second;
+
+  if (inGame) {
+    const std::string& gameId = itg->second;
+    out["gameId"] = gameId;
+
+    auto it = games_.find(gameId);
+    if (it != games_.end()) {
+      const auto& g = it->second;
+      out["youAre"] = (g.black == username ? "black" : "white");
+      out["opponent"] = (g.black == username ? g.white : g.black);
+      out["state"] = gameToState(g);
+    }
+  }
+
+  return out;
+}
+nlohmann::json GomokuService::leaveGame(const std::string& username) {
+  std::lock_guard<std::mutex> lk(mu_);
+  nlohmann::json out;
+
+  // 1) leave match queue (rebuild queue)
+  std::queue<std::string> q;
+  bool removedFromQueue = false;
+  while (!matchQueue_.empty()) {
+    auto u = matchQueue_.front();
+    matchQueue_.pop();
+    if (u == username) removedFromQueue = true;
+    else q.push(u);
+  }
+  matchQueue_ = std::move(q);
+
+  // 2) clear my pending match info
+  bool removedPending = (pendingMatch_.erase(username) > 0);
+
+  // 3) if in game, leave it
+  bool leftGame = false;
+  std::string gameId;
+  std::string opponent;
+  bool opponentDetached = false;
+
+  auto itg = user2game_.find(username);
+  if (itg != user2game_.end()) {
+    gameId = itg->second;
+    user2game_.erase(itg);
+    leftGame = true;
+
+    auto it = games_.find(gameId);
+    if (it != games_.end()) {
+      auto& g = it->second;
+      opponent = (g.black == username ? g.white : g.black);
+
+      // PVP forfeit: if not finished and not AI, opponent wins
+      if (!g.finished && !g.hasAI) {
+        if (!opponent.empty()) {
+          g.finished = true;
+          g.winner = (opponent == g.black ? 1 : 2);
+        }
+      }
+
+      // Detach opponent from current game (so opponent can re-queue / start new game)
+      if (!opponent.empty() && opponent != "AI") {
+        auto ito = user2game_.find(opponent);
+        if (ito != user2game_.end() && ito->second == gameId) {
+          user2game_.erase(ito);
+          opponentDetached = true;
+        }
+        // Also clear opponent pending match info to avoid stale matched payload
+        pendingMatch_.erase(opponent);
+      }
+    }
+  }
+
+  out["leftQueue"] = removedFromQueue;
+  out["clearedPending"] = removedPending;
+  out["leftGame"] = leftGame;
+  if (!gameId.empty()) out["gameId"] = gameId;
+  if (!opponent.empty()) out["opponent"] = opponent;
+  out["opponentDetached"] = opponentDetached;
+
+  return out;
+}
+} // namespace http::gomoku

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>五子棋</title>
+    <style>
+        :root {
+            --bg: #1e293b;
+            --wood-color: #eebb77; 
+            --line-ink: #2c1e12;
+        }
+        body {
+            background-color: var(--bg);
+            background-image: radial-gradient(circle at 50% 50%, #2d3748 0%, #0f172a 100%);
+            color: #fff;
+            font-family: sans-serif;
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .force-hidden { display: none !important; }
+
+        .glass-box {
+            background: rgba(30, 41, 59, 0.9);
+            padding: 30px;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.1);
+            width: 100%;
+            max-width: 480px;
+            text-align: center;
+            backdrop-filter: blur(10px);
+        }
+
+        input {
+            width: 100%; padding: 14px; margin: 8px 0; border-radius: 8px;
+            border: 1px solid #475569; background: #0f172a; color: white;
+            font-size: 16px; box-sizing: border-box;
+        }
+        button {
+            width: 100%; padding: 14px; margin: 10px 0; border-radius: 8px;
+            border: none; font-size: 16px; font-weight: bold; cursor: pointer;
+        }
+        .btn-blue { background: #3b82f6; color: white; } .btn-blue:hover { background: #2563eb; }
+        .btn-green { background: #10b981; color: white; }
+        .btn-red { background: #ef4444; color: white; }
+
+        /* 棋盘容器 */
+        .pro-board-wrap {
+            display: inline-block;
+            padding: 12px; 
+            background: #dcb35c;
+            border-radius: 4px;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+        }
+        
+        #pro-board {
+            display: grid;
+            grid-template-columns: repeat(15, 32px);
+            grid-template-rows: repeat(15, 32px);
+            background: var(--wood-color);
+            border: 2px solid #000;
+            position: relative;
+        }
+
+        .sq {
+            width: 32px; height: 32px; position: relative;
+            cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+        }
+
+        /* 完美线段逻辑 */
+        .sq::before { content:''; position:absolute; top:50%; left:0; right:0; height:1px; background:#000; z-index:0; }
+        .sq::after { content:''; position:absolute; left:50%; top:0; bottom:0; width:1px; background:#000; z-index:0; }
+        .sq:nth-child(-n+15)::after { top: 50%; }
+        .sq:nth-child(n+211)::after { bottom: 50%; }
+        .sq:nth-child(15n+1)::before { left: 50%; }
+        .sq:nth-child(15n)::before { right: 50%; }
+
+        .star-point { 
+            position:absolute; width:6px; height:6px; background:#000; border-radius:50%; z-index:1; 
+            box-shadow: 0 0 1px rgba(0,0,0,0.5);
+        }
+
+        .piece { 
+            width: 27px; height: 27px; border-radius: 50%; z-index:2; 
+            box-shadow: 2px 2px 4px rgba(0,0,0,0.4);
+            /* 动画只在创建时播放一次 */
+            animation: drop 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        .p-black { background: radial-gradient(circle at 35% 35%, #666, #000); }
+        .p-white { background: radial-gradient(circle at 35% 35%, #fff, #ccc); }
+        
+        .last-move { 
+            position:absolute; width:10px; height:10px; background:#ef4444; z-index:3; border-radius:50%; 
+            box-shadow: 0 0 5px #ef4444;
+            /* 三角形标记 */
+            clip-path: polygon(50% 0%, 0% 100%, 100% 100%);
+        }
+        
+        @keyframes drop { from{transform:scale(1.5);opacity:0} to{transform:scale(1);opacity:1} }
+
+        /* 弹窗 */
+        .center-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); z-index: 999;
+            display: flex; justify-content: center; align-items: center;
+            backdrop-filter: blur(5px);
+        }
+        .result-card {
+            background: #1e293b; padding: 40px; border-radius: 20px;
+            border: 2px solid #475569; text-align: center; min-width: 320px;
+            animation: popUp 0.3s cubic-bezier(0.18, 0.89, 0.32, 1.28);
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+        }
+        @keyframes popUp { from{transform:scale(0.8);opacity:0} to{transform:scale(1);opacity:1} }
+        .big-title { font-size: 36px; margin-bottom: 15px; font-weight: 800; letter-spacing: 2px; }
+        .win-t { color: #22c55e; } .lose-t { color: #ef4444; }
+
+    </style>
+</head>
+<body>
+
+<div id="page_login" class="glass-box">
+    <h2 style="color:#60a5fa">五子棋对战</h2>
+    <input id="u" placeholder="用户名">
+    <input id="p" type="password" placeholder="密码">
+    <button class="btn-blue" onclick="doLogin()">登录</button>
+    <button style="background:transparent;border:1px solid #666;color:#aaa" onclick="doReg()">注册</button>
+</div>
+
+<div id="page_lobby" class="glass-box force-hidden">
+    <h2 id="welcome_txt">欢迎</h2>
+    <div style="display:flex; gap:15px; margin-bottom:20px;">
+        <button class="btn-blue" onclick="createAI()">🤖 人机对战</button>
+        <button class="btn-green" onclick="startMatch()">⚔️ 在线匹配</button>
+    </div>
+    <div id="match_tip" class="force-hidden" style="background:#333; padding:15px; border-radius:8px;">
+        <div style="color:#fbbf24; margin-bottom:10px;">🔍 寻找对手中...</div>
+        <button class="btn-red" style="padding:5px 15px; width:auto;" onclick="cancelMatch()">取消</button>
+    </div>
+    <hr style="border:0; border-top:1px solid #333; margin:20px 0;">
+    <button class="btn-red" onclick="doLogout()">退出登录</button>
+</div>
+
+<div id="page_game" class="glass-box force-hidden" style="max-width: 650px; background:transparent; border:none; box-shadow:none;">
+    <div style="background:rgba(30,41,59,0.9); padding:10px 20px; border-radius:30px; margin-bottom:20px; display:flex; justify-content:space-between; align-items:center;">
+        <span id="game_msg" style="font-weight:bold; color:#60a5fa">对战中...</span>
+        <button class="btn-red" style="width:auto; padding:8px 20px; margin:0;" onclick="leaveGame()">离开</button>
+    </div>
+    
+    <div class="pro-board-wrap">
+        <div id="pro-board"></div>
+    </div>
+</div>
+
+<div id="modal_overlay" class="center-overlay force-hidden">
+    <div class="result-card">
+        <div id="res_head" class="big-title">胜利!</div>
+        <p id="res_body" style="color:#cbd5e1; margin-bottom:30px; font-size:18px;">恭喜你赢下了这局比赛</p>
+        <button class="btn-blue" onclick="closeModal()">回到大厅</button>
+    </div>
+</div>
+
+<script>
+    async function api(url, data) {
+        try {
+            const token = localStorage.getItem('token');
+            let headers = { 'Content-Type': 'application/json' };
+            if(token) headers['Authorization'] = 'Bearer ' + token;
+            let opts = { method: 'POST', headers: headers, credentials: 'include' };
+            if (!data && (url.includes('match') || url.includes('state') || url.includes('status'))) opts.method = 'GET';
+            if (data) opts.body = JSON.stringify(data);
+            let res = await fetch(url, opts);
+            if (res.status === 401 && !url.includes('login')) { localStorage.clear(); show('page_login'); return null; }
+            return await res.json();
+        } catch(e) { return {code: -1, msg: "网络错误"}; }
+    }
+
+    function show(id) {
+        ['page_login', 'page_lobby', 'page_game', 'modal_overlay'].forEach(v => document.getElementById(v).classList.add('force-hidden'));
+        document.getElementById(id).classList.remove('force-hidden');
+    }
+
+    async function doLogin() {
+        let u = document.getElementById('u').value.trim(); let p = document.getElementById('p').value.trim();
+        if(!u || !p) return alert("输入账号密码");
+        document.cookie.split(";").forEach(c => { document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/"); });
+        let r = await api('/user/login', {username:u, password:p});
+        if(r && r.code === 0) { localStorage.setItem('user', r.data.username || u); localStorage.setItem('token', r.data.token); toLobby(); } 
+        else { alert(r ? r.msg : "失败"); }
+    }
+    async function doReg() {
+        let u = document.getElementById('u').value.trim(); let p = document.getElementById('p').value.trim();
+        if(!u || !p) return alert("输入账号密码");
+        let r = await api('/user/register', {username:u, password:p});
+        if(r && r.code === 0) alert("注册成功"); else alert(r ? r.msg : "失败");
+    }
+    function toLobby() { document.getElementById('welcome_txt').innerText = "欢迎, " + localStorage.getItem('user'); show('page_lobby'); checkResume(); }
+    async function checkResume() { let r = await api('/gomoku/my_status'); if(r && r.code === 0 && r.data.inGame) toGame(r.data.gameId); }
+    async function doLogout() { await api('/user/logout'); localStorage.clear(); location.reload(); }
+    async function createAI() { let r = await api('/gomoku/ai/new', {youColor:1}); if(r && r.code === 0) toGame(r.data.gameId); }
+    
+    let matchTimer = null;
+    async function startMatch() {
+        document.getElementById('match_tip').classList.remove('force-hidden');
+        await api('/gomoku/pvp/queue/join');
+        if(matchTimer) clearInterval(matchTimer);
+        matchTimer = setInterval(async () => {
+            let r = await api('/gomoku/pvp/match'); if(r && r.data && r.data.matched) { clearInterval(matchTimer); toGame(r.data.gameId); }
+        }, 1500);
+    }
+    async function cancelMatch() { if(matchTimer) clearInterval(matchTimer); await api('/gomoku/pvp/queue/leave'); document.getElementById('match_tip').classList.add('force-hidden'); }
+
+    let gameId = null; let pollTimer = null; let isOver = false;
+    function toGame(gid) {
+        gameId = gid; isOver = false;
+        if(matchTimer) clearInterval(matchTimer); document.getElementById('match_tip').classList.add('force-hidden');
+        show('page_game'); initBoard(); refresh();
+        if(pollTimer) clearInterval(pollTimer); pollTimer = setInterval(refresh, 1000);
+    }
+    async function leaveGame() { if(pollTimer) clearInterval(pollTimer); await api('/gomoku/game/leave'); toLobby(); }
+    function closeModal() { leaveGame(); }
+    async function refresh() { if(isOver) return; let r = await api('/gomoku/state?gameId=' + gameId); if(r && r.code === 0) render(r.data); }
+
+    function initBoard() {
+        let b = document.getElementById('pro-board'); b.innerHTML = '';
+        const stars = ["3,3","11,3","7,7","3,11","11,11","3,7","11,7","7,3","7,11"];
+        for(let y=0; y<15; y++) {
+            for(let x=0; x<15; x++) {
+                let cell = document.createElement('div'); cell.className = 'sq';
+                if(stars.includes(x+","+y)) { let dot = document.createElement('div'); dot.className='star-point'; cell.appendChild(dot); }
+                cell.onclick = () => doMove(x, y); b.appendChild(cell);
+            }
+        }
+    }
+    async function doMove(x, y) { if(isOver) return; await api('/gomoku/move', {gameId: gameId, x: x, y: y}); refresh(); }
+
+    function render(d) {
+        let myUser = localStorage.getItem('user'); let myColor = (d.black === myUser) ? 1 : (d.white === myUser ? 2 : 0);
+        let txt = d.turn === myColor ? "🟢 轮到你" : "⏳ 对方思考中..."; if(d.finished) txt = "游戏结束";
+        document.getElementById('game_msg').innerText = txt;
+        let cells = document.getElementById('pro-board').children;
+        
+        for(let i=0; i<225; i++) {
+            const y = Math.floor(i/15), x = i%15; const val = d.board[y][x]; const cell = cells[i];
+            
+            // ✅ 智能更新：如果棋子已经存在且颜色正确，就不删，避免闪烁
+            let existingPiece = cell.querySelector('.piece');
+            let existingLast = cell.querySelector('.last-move');
+            
+            if(val === 0) {
+                // 如果为空，确保清理干净
+                if(existingPiece) existingPiece.remove();
+                if(existingLast) existingLast.remove();
+            } else {
+                // 有棋子
+                let targetClass = val === 1 ? 'p-black' : 'p-white';
+                
+                // 如果没有棋子，或者颜色不对，则创建
+                if (!existingPiece || !existingPiece.classList.contains(targetClass)) {
+                    if(existingPiece) existingPiece.remove(); // 移除错误的
+                    let s = document.createElement('div'); 
+                    s.className = 'piece ' + targetClass; 
+                    cell.appendChild(s);
+                }
+                
+                // 处理“最后落子”标记
+                let isLast = (d.lastMove && d.lastMove.x === x && d.lastMove.y === y && !d.finished);
+                if (isLast) {
+                    if (!existingLast) {
+                        let l = document.createElement('div'); l.className = 'last-move'; cell.appendChild(l);
+                    }
+                } else {
+                    if (existingLast) existingLast.remove();
+                }
+            }
+        }
+        if(d.finished && !isOver) {
+            isOver = true; clearInterval(pollTimer);
+            let t = "平局", c = "big-title", desc = "和气生财";
+            if(d.winner !== 0) {
+                if(d.winner === myColor) { t = "🎉 胜利!"; c += " win-t"; desc = "恭喜你！技术碾压！"; }
+                else { t = "💔 失败"; c += " lose-t"; desc = "胜败乃兵家常事"; }
+            }
+            document.getElementById('res_head').innerText = t; document.getElementById('res_head').className = c; document.getElementById('res_body').innerText = desc;
+            setTimeout(() => { document.getElementById('modal_overlay').classList.remove('force-hidden'); }, 500);
+        }
+    }
+    if(localStorage.getItem('token')) { checkResume().then(() => { if(localStorage.getItem('token')) toLobby(); }); } else { show('page_login'); }
+</script>
+</body>
+</html>

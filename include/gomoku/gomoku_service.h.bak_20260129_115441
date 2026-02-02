@@ -1,0 +1,72 @@
+#pragma once
+#include <nlohmann/json.hpp>
+#include <mutex>
+#include <optional>
+#include <queue>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace http::gomoku {
+
+class GomokuService {
+public:
+  GomokuService() = default;
+
+  // AI 对战：创建一局（你执黑 or 执白）
+  std::string createAiGame(const std::string& username, int youColor /*1黑 2白*/);
+
+  // PVP：加入匹配队列（返回 {queued:true} 或 {matched:true, gameId,...}）
+  nlohmann::json pvpJoinQueue(const std::string& username);
+  nlohmann::json pvpPollMatch(const std::string& username);
+  nlohmann::json pvpLeaveQueue(const std::string& username);
+
+  // 落子 + 查询
+  nlohmann::json makeMove(const std::string& username, const std::string& gameId, int x, int y);
+  nlohmann::json getState(const std::string& username, const std::string& gameId);
+
+private:
+  struct Game {
+    std::string id;
+    std::string black; // username or "AI"
+    std::string white; // username or "AI"
+    bool hasAI{false};
+
+    int turn{1};        // 1黑 2白
+    int winner{0};      // 0无 1黑 2白
+    bool finished{false};
+
+    int size{15};
+    std::vector<int> board; // size*size，0空 1黑 2白
+
+    int lastX{-1}, lastY{-1};
+  };
+
+  // helpers
+  static nlohmann::json gameToState(const Game& g);
+
+  static bool inRange(int x, int y, int n) { return x >= 0 && x < n && y >= 0 && y < n; }
+  static int idx(int x, int y, int n) { return y * n + x; }
+  static bool checkWin(const Game& g, int x, int y, int color);
+
+  std::string genGameId_();
+
+  // AI 简单走子：选第一个空位（后续你可换成 Minimax/启发式）
+  std::optional<std::pair<int,int>> aiPickMove_(const Game& g);
+
+private:
+  std::mutex mu_;
+
+  // gameId -> Game
+  std::unordered_map<std::string, Game> games_;
+
+  // 用户当前所在对局（避免多开）
+  std::unordered_map<std::string, std::string> user2game_;
+
+  // PVP 匹配队列
+  std::queue<std::string> matchQueue_;
+  // username -> matched info（轮询用）
+  std::unordered_map<std::string, nlohmann::json> pendingMatch_;
+};
+
+} // namespace http::gomoku
